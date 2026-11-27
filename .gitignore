@@ -16,3 +16,6 @@ classifier/.venv/
 backend/target/
 .idea/
 *.iml
+
+# Study notes (personal, not part of the project)
+study/
