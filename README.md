@@ -139,7 +139,7 @@ configuration's *Environment variables*, names typed without quotes; PowerShell:
 | Variable | What it is for | Where to get it | Without it |
 |---|---|---|---|
 | `EXA_API_KEY` | Web search for passages that bear on a claim | [exa.ai](https://exa.ai): $10 of credit a month, no card; about $0.007 a claim | Wikipedia passages, which rarely settle anything |
-| `GEMINI_API_KEY` | The judge that reads the passages (`gemini-3.5-flash-lite`, free tier) | [aistudio.google.com](https://aistudio.google.com) → *Get API key* | every claim is "could not be verified" |
+| `GEMINI_API_KEY` | The judge that reads the passages (`gemini-3.5-flash-lite`, then `gemini-3.1-flash-lite` and `gemini-2.5-flash` when it is busy; free tier) | [aistudio.google.com](https://aistudio.google.com) → *Get API key* | every claim is "could not be verified" |
 | `GOOGLE_FACTCHECK_KEY` | Published fact-checks of the same claim | [console.cloud.google.com](https://console.cloud.google.com) → enable **Fact Check Tools API** → *Credentials* → *API key* | no fact-checkers' ratings (they are rare for live speech anyway) |
 
 ### 5. Backend
@@ -241,8 +241,8 @@ Ireland's rate was 12.5%), oil production at its highest since 1997 (confirmed).
   each card therefore shows the quoted sentence and its source, and a claim nothing settles is
   shown with the closest text found instead of a verdict.
 - **Free tiers set the capacity.** The search credit covers two to four full debates a month, and
-  the judge is a single free model: when its service is busy, a 40-second window shows *check
-  unavailable*.
+  the judge is free Gemini models tried in turn (`judge-models`): only when all of them are busy
+  or slow does a 40-second window show *check unavailable*.
 - **Names are best typed on the card.** For skipped voices they are worked out from how people
   are addressed, which is less reliable, and a moderator should be ticked so that housekeeping
   is not checked.
@@ -265,7 +265,7 @@ The reasons behind the design choices, with the measurements from every run, are
 | Sentences chopped mid-thought | raise `vad-min-silence-seconds` to 0.4 |
 | Verdicts sooner or later | `digest-seconds` (40; one judge request per window) |
 | A different rewriting model | `llm-model` (and `ollama pull` it) |
-| A different judge | `judge-model` |
+| A different judge, or other fallbacks | `judge-models` (tried in order) |
 
 ## History of the speech pipeline
 

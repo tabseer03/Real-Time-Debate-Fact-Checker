@@ -24,13 +24,16 @@ public class FactCheckConfig {
 
     @Bean
     public GeminiJudge geminiJudge(@Value("${debatechecker.gemini-key}") String key,
-                                   @Value("${debatechecker.judge-model}") String model,
-                                   @Value("${debatechecker.judge-timeout-seconds}") int timeoutSeconds) {
-        GeminiJudge judge = new GeminiJudge(key, model, Duration.ofSeconds(timeoutSeconds));
+                                   @Value("${debatechecker.judge-models}") java.util.List<String> models,
+                                   @Value("${debatechecker.judge-timeout-seconds}") int timeoutSeconds,
+                                   @Value("${debatechecker.judge-deadline-seconds}") int deadlineSeconds) {
+        GeminiJudge judge = new GeminiJudge(key, models, Duration.ofSeconds(timeoutSeconds),
+                Duration.ofSeconds(deadlineSeconds));
         if (!judge.enabled()) {
             LoggerFactory.getLogger(FactCheckConfig.class).warn("No Gemini key (debatechecker.gemini-key): "
                     + "claims without a published fact-check stay \"could not be verified\".");
         }
+        LoggerFactory.getLogger(FactCheckConfig.class).info("Judge: {}", judge.model());
         return judge;
     }
 }

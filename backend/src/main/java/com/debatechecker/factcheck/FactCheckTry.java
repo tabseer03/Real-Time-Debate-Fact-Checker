@@ -29,6 +29,7 @@ public final class FactCheckTry {
         }
         java.time.LocalDate before = java.util.Arrays.stream(args).filter(a -> a.startsWith("--before="))
                 .map(a -> java.time.LocalDate.parse(a.substring(9))).findFirst().orElse(null);
+        List<String> judgeModels = GeminiJudge.models(args);
         args = java.util.Arrays.stream(args).filter(a -> !a.startsWith("--")).toArray(String[]::new);
         List<String> claims = args.length == 1 && Files.isRegularFile(Path.of(args[0]))
                 ? Files.readAllLines(Path.of(args[0])) : List.of(args);
@@ -59,7 +60,7 @@ public final class FactCheckTry {
         }
         if (exa.enabled()) System.out.printf("%nExa: $%.3f spent%n", exa.spentDollars());
         GeminiJudge judge = new GeminiJudge(System.getenv().getOrDefault("GEMINI_API_KEY", ""),
-                "gemini-3.5-flash-lite", Duration.ofSeconds(25));
+                judgeModels, Duration.ofSeconds(20), Duration.ofSeconds(35));
         if (judge.enabled() && !cases.isEmpty()) {
             long start = System.nanoTime();
             List<GeminiJudge.Ruling> rulings = judge.judge(before != null ? before : java.time.LocalDate.now(), cases);

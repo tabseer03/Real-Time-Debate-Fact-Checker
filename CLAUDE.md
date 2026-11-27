@@ -393,8 +393,8 @@ first is confirmed, the second could not be verified"). The user changed this on
   - **The judge was missing for 9 of 16 minutes**: gemini-3.5-flash-lite answered 503 "high
     demand" six times and passed 25 s three times; when it answered it took 10–25 s (2–5 s on
     earlier days). So nearly every card stayed "could not be verified" and nothing was labelled
-    opinion. Now a 503 is tried again, twice, 2.5 s apart; a timeout is not. **Still open: no
-    second model to fall back on.**
+    opinion. Now a 503 is tried again, twice, 2.5 s apart; a timeout is not. Fallback models
+    added 2026-11-27 (see "The judge falls back").
   - The voice of McCain was named "Senator Obama" automatically (the moderator's "Senator Obama.
     You propose ..." came just before McCain answered); the card put it right.
   - Fixed after it: "This year's deficit will reach ... $455 billion." was not checked for its
@@ -408,6 +408,19 @@ first is confirmed, the second could not be verified"). The user changed this on
     ("Joe Würzburger", "Senator Bauman", "Senator McKay"); a "confirmed" from socialistworker.org
     (ExxonMobil's $11.7 billion quarter) and one from a page that looks like McCain's own words
     ("ten trillion-dollar debt", RealClearPolitics).
+- **The judge falls back to other models** (user, 2026-11-27; `GeminiJudge`,
+  `debatechecker.judge-models`): gemini-3.5-flash-lite, then gemini-3.1-flash-lite, then
+  gemini-2.5-flash (20 requests a day, so last; sent with thinkingBudget 0). The next model is
+  asked after a 503 (the busy one gets 1 retry when others remain, 2 if it is the last), a 429, any
+  other error, a timeout or an answer that is not JSON. Each model waits at most 20 s
+  (`judge-timeout-seconds`, was 25), the whole call at most 35 s (`judge-deadline-seconds`), so a
+  40 s window is not overrun. Log line `judge answered by X after: ...`. Probe that day: 3.1-flash-
+  lite 200 in 3.9 s, 2.5-flash 200, 3.5-flash 16 s, 3.8-flash timeout, gemma-4-26b 503,
+  2.5-flash-lite 404. `FactCheckTry eval/claims.txt --before=2016-09-26
+  --judge=gemini-no-such-model,gemini-3.1-flash-lite`: the 404 fell through, 3.1-flash-lite judged
+  all 16 in 7.0 s, 10 verdicts — the old gasoline "$1.60" and oil-on-federal-land FALSE among them,
+  and "Romney said he would take Detroit bankrupt" TRUE (arguable). One run only; its accuracy
+  beside the primary is not measured. `--judge=a,b` works for Replay too. **Not run live.**
 - **The check runs every 40 s, not every minute** (user, 2026-10-08; `debatechecker.digest-seconds`,
   Replay too). The 10 s of grace after the window is unchanged, so a verdict comes 10 s + search +
   judge after the window closes. One judge request per window: about 135 for a 90-minute debate
@@ -1012,8 +1025,7 @@ segmentation or speaker logic and compare against this.
    confirmed by eye.
 6. **Kept for later** (user, 2026-10-09: wrap up here; these are the future improvements, also
    in the README's Roadmap). In order of how much each hurts on the night:
-   1. A second judge model to fall back on (one free Gemini model, daily limit unknown, 9 of 16
-      minutes missing on 2026-10-08).
+   1. ✅ 2026-11-27: fallback judge models (see "The judge falls back"); not run live yet.
    2. A run on something live or same-day: every run so far is an old debate with years of
       coverage.
    3. The search allowance: one Exa search per claim, two to four debates a month.

@@ -118,31 +118,57 @@ public final class GeminiJudge {
             - The verdict is about the CLAIM, not about the passage. If a fact-checker calls the claim false, or the passage shows the opposite of the claim, the verdict is FALSE.
             Answer in this order: "kind", "closest", the quote ("" if there is none), the number of the passage it is from (0 if none), a reason of one sentence a viewer could read, "agrees" (true if the quoted words say the claim is right, false if they say it is wrong), and last the verdict.""";
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(GeminiJudge.class);
+
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private final ObjectMapper json = new ObjectMapper();
     private final String key;
-    private final String model;
-    private final Duration timeout;
+    private final List<String> models;
+    private final Duration perModel;
+    private final Duration deadline;
 
     public GeminiJudge(String key, String model, Duration timeout) {
+        this(key, List.of(model), timeout, timeout);
+    }
+
+    /**
+     * @param models   tried in order: the next one is asked when one is busy (503), refuses (429),
+     *                 times out or answers nonsense. On 2026-10-08 the only model was missing for 9
+     *                 minutes of 16; the free tier's models are overloaded one at a time, not all at once.
+     * @param perModel the longest one model is waited for
+     * @param deadline the longest the whole call takes, fallbacks included: the check runs every
+     *                 40 s, so the judge cannot take much more than that
+     */
+    public GeminiJudge(String key, List<String> models, Duration perModel, Duration deadline) {
         this.key = key == null ? "" : key.trim();
-        this.model = model;
-        this.timeout = timeout;
+        this.models = models.stream().map(String::trim).filter(m -> !m.isEmpty()).toList();
+        if (this.models.isEmpty()) throw new IllegalArgumentException("no judge model");
+        this.perModel = perModel;
+        this.deadline = deadline;
     }
 
     public boolean enabled() {
         return !key.isEmpty();
     }
 
+    /** The server's order, for the tools; {@code --judge=a,b} on their command line replaces it. */
+    public static List<String> models(String[] args) {
+        for (String a : args) {
+            if (a.startsWith("--judge=")) return List.of(a.substring(8).split(","));
+        }
+        return List.of("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash");
+    }
+
+    /** The models in the order they are tried, "a, then b". */
     public String model() {
-        return model;
+        return String.join(", then ", models);
     }
 
     /**
      * @param debateDay when the claims were made: "this year" and "now" mean then
      * @return one entry per case, in order; null where the claim is a statement of fact but nothing
      *         in the passages bears on it, or the model's answer could not be used
-     * @throws IOException if the model cannot be reached, refuses (quota) or answers nonsense
+     * @throws IOException if no model can be reached, all refuse (quota) or answer nonsense
      */
     public List<Ruling> judge(LocalDate debateDay, List<Case> all) throws IOException, InterruptedException {
         if (!enabled() || all.isEmpty()) return new ArrayList<>(Collections.nCopies(all.size(), null));
@@ -152,31 +178,63 @@ public final class GeminiJudge {
             cases.add(new Case(c.speaker(), c.claim(),
                     c.passages().stream().filter(p -> !ownSide(p, c.speaker())).toList()));
         }
+        String question = question(debateDay, cases);
+        long end = System.nanoTime() + deadline.toNanos();
+        List<String> failures = new ArrayList<>();
+        for (int i = 0; i < models.size(); i++) {
+            String model = models.get(i);
+            long left = (end - System.nanoTime()) / 1_000_000;
+            if (left < 1000) {
+                failures.add(model + " not tried, no time left");
+                continue;
+            }
+            boolean last = i == models.size() - 1;
+            try {
+                JsonNode answer = ask(model, question, Math.min(perModel.toMillis(), left), last ? RETRIES_WHEN_BUSY : 1, end);
+                if (!failures.isEmpty()) log.info("judge answered by {} after: {}", model, String.join("; ", failures));
+                return rulings(answer, cases);
+            } catch (IOException e) {
+                failures.add(e.getMessage());
+            }
+        }
+        throw new IOException(String.join("; ", failures));
+    }
+
+    /** One model's answer, as JSON; busy answers are tried again {@code retries} times while there is time. */
+    private JsonNode ask(String model, String question, long waitMs, int retries, long end)
+            throws IOException, InterruptedException {
         ObjectNode body = json.createObjectNode();
         body.putObject("systemInstruction").putArray("parts").addObject().put("text", SYSTEM);
-        body.putArray("contents").addObject().putArray("parts").addObject().put("text", question(debateDay, cases));
+        body.putArray("contents").addObject().putArray("parts").addObject().put("text", question);
         ObjectNode config = body.putObject("generationConfig");
         config.put("temperature", 0);
         config.put("responseMimeType", "application/json");
         config.set("responseSchema", schema());
+        // 2.5-flash thinks by default, and took 34 s for 16 claims that way; the 3.x lite models do not.
+        if (model.startsWith("gemini-2.5")) config.putObject("thinkingConfig").put("thinkingBudget", 0);
 
-        HttpRequest request = HttpRequest.newBuilder(URI.create(String.format(API, model))).timeout(timeout)
+        HttpRequest request = HttpRequest.newBuilder(URI.create(String.format(API, model)))
+                .timeout(Duration.ofMillis(waitMs))
                 .header("Content-Type", "application/json")
                 .header("x-goog-api-key", key)
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
                 .build();
         HttpResponse<String> response = null;
-        for (int attempt = 0; attempt <= RETRIES_WHEN_BUSY; attempt++) {
+        for (int attempt = 0; attempt <= retries; attempt++) {
             // "This model is currently experiencing high demand" comes back within a second or two,
             // and live it took the verdicts of six minutes out of sixteen. One more try is cheap.
-            if (attempt > 0) Thread.sleep(BUSY_PAUSE_MS);
+            if (attempt > 0) {
+                if ((end - System.nanoTime()) / 1_000_000 < BUSY_PAUSE_MS + 2000) break;
+                Thread.sleep(BUSY_PAUSE_MS);
+            }
+            long wait = Math.min(waitMs, (end - System.nanoTime()) / 1_000_000);
             // Timed as a whole, like the other lookups.
             CompletableFuture<HttpResponse<String>> pending = http.sendAsync(request, HttpResponse.BodyHandlers.ofString());
             try {
-                response = pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+                response = pending.get(Math.max(wait, 1), TimeUnit.MILLISECONDS);
             } catch (TimeoutException e) {
                 pending.cancel(true);
-                throw new IOException(model + " took over " + timeout.toSeconds() + " s");
+                throw new IOException(model + " took over " + Math.max(wait, 1) / 1000 + " s");
             } catch (ExecutionException e) {
                 throw new IOException(model + ": " + e.getCause(), e.getCause());
             }
@@ -192,14 +250,12 @@ public final class GeminiJudge {
         for (JsonNode part : root.path("candidates").path(0).path("content").path("parts")) {
             text.append(part.path("text").asText(""));
         }
-        JsonNode answer;
         try {
-            answer = json.readTree(text.toString());
+            return json.readTree(text.toString());
         } catch (IOException e) {
             throw new IOException(model + " did not answer with JSON: "
                     + text.substring(0, Math.min(120, text.length())));
         }
-        return rulings(answer, cases);
     }
 
     private static String question(LocalDate debateDay, List<Case> cases) {
